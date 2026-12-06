@@ -48,13 +48,8 @@ def test_kmeans_reproducibility():
     a1, c1, phi1 = kmeans(features, num_clusters=4, seed=42)
     a2, c2, phi2 = kmeans(features, num_clusters=4, seed=42)
 
-    # Cluster assignments should be reproducible.
     torch.testing.assert_close(a1, a2)
-
-    # Cluster prototypes should be reproducible.
     torch.testing.assert_close(c1, c2)
-
-    # Concentrations should also be reproducible.
     torch.testing.assert_close(phi1, phi2)
 
 
@@ -213,8 +208,6 @@ def test_kmeans_configurable_temperature():
 
 @pytest.mark.unit
 def test_kmeans_repairs_empty_clusters():
-    # Two clusters begin with a chance of receiving competing
-    # initial centers. Verify the returned assignment is nonempty.
     features = torch.tensor(
         [
             [-5.0, 0.0],

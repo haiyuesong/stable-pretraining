@@ -21,6 +21,7 @@ from stable_pretraining.callbacks.queues import UnsortedQueue
 from stable_pretraining.forward import pcl
 from stable_pretraining.losses.pcl import ProtoNCELoss
 
+from lightning.pytorch import Trainer
 from lightning.pytorch.callbacks import Callback
 
 
@@ -32,7 +33,15 @@ def kmeans(
     seed: int = 0,
     temperature: float = 0.2,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Euclidean k-means for PCL.
+    """Cluster momentum features using Euclidean k-means.
+
+    Args:
+        features: Feature matrix of shape [N, D], with one row per sample.
+        num_clusters: Number of centroids K. K must be smaller than N and
+            at most the number of distinct feature vectors.
+        num_iterations: Maximum number of centroid updates.
+        seed: Seed for choosing the initial centroids.
+        temperature: Target mean of the per-cluster temperatures.
 
     Returns:
         assignments: Cluster IDs [N].
@@ -96,7 +105,6 @@ def kmeans(
         centers /= counts[:, None]
         return centers
 
-    # Lloyd iterations with empty-cluster repair.
     for _ in range(num_iterations):
         distances = torch.cdist(features, centroids).square()
         assignments = distances.argmin(dim=1)
@@ -110,7 +118,6 @@ def kmeans(
 
         centroids = updated
 
-    # Final assignment using latest centroids.
     assignments = torch.cdist(features, centroids).square().argmin(dim=1)
 
     assignments = repair_empty_clusters(assignments, centroids)
@@ -220,11 +227,12 @@ def extract_clustering_features(
     model: "PCL",
     dataloader: DataLoader,
 ) -> torch.Tensor:
-    """Extract one momentum-encoder representation per dataset sample.
+    """Extract one momentum projection per dataset sample.
 
-    The dataloader must provide:
-        image: Tensor [B, C, H, W]
-        indices: Unique dataset indices [B]
+    Args:
+        model: PCL model whose teacher encoder and projector supply the features.
+        dataloader: Loader that visits each dataset index exactly once. Batches
+            contain ``image`` of shape [B, C, H, W] and ``indices`` of shape [B].
 
     Returns:
         L2-normalized representations [N, D], ordered by index.
@@ -288,14 +296,20 @@ class PCLOutput(ModelOutput):
 
 
 class PCLClusteringState(nn.Module):
-    """Store one clustering resolution as non-trainable buffers."""
+    """Store one clustering resolution as non-trainable buffers.
+
+    Args:
+        assignments: Cluster ID for each dataset index, of shape [N].
+        prototypes: Cluster centroids of shape [K, D].
+        concentrations: Per-cluster temperatures of shape [K].
+    """
 
     def __init__(
         self,
         assignments: torch.Tensor,
         prototypes: torch.Tensor,
         concentrations: torch.Tensor,
-    ):
+    ) -> None:
         super().__init__()
 
         self.register_buffer("assignments", assignments.detach().clone())
@@ -336,7 +350,7 @@ class PCL(Module):
         low_resolution: bool = False,
         pretrained: bool = False,
         num_proto_negatives: int = 2,
-    ):
+    ) -> None:
         super().__init__()
 
         if temperature <= 0:
@@ -358,7 +372,6 @@ class PCL(Module):
         else:
             encoder = encoder_name
 
-        # Infer embedding dimensionality.
         with torch.no_grad():
             embed_dim = encoder(torch.zeros(1, 3, 224, 224)).shape[-1]
 
@@ -394,7 +407,6 @@ class PCL(Module):
 
         self.prototype_loss_fn = ProtoNCELoss()
 
-        # Clustering state; initially empty during warm-up.
         self.register_buffer(
             "cluster_assignments",
             torch.empty(0, dtype=torch.long),
@@ -423,7 +435,14 @@ class PCL(Module):
         prototypes: torch.Tensor,
         concentrations: torch.Tensor,
     ) -> None:
-        """Store one clustering resolution for prototype training."""
+        """Replace all stored clustering levels with a single resolution.
+
+        Args:
+            assignments: Long tensor of shape [N] mapping dataset indices to
+                cluster IDs in the range [0, K).
+            prototypes: Centroids of shape [K, D] in the projection space.
+            concentrations: Positive temperatures of shape [K].
+        """
         if assignments.ndim != 1 or assignments.dtype != torch.long:
             raise ValueError("assignments must be a 1D long tensor")
 
@@ -466,12 +485,12 @@ class PCL(Module):
         self,
         clusterings: Sequence[tuple[torch.Tensor, torch.Tensor, torch.Tensor]],
     ) -> None:
-        """Store multiple clustering resolutions.
+        """Replace the stored clustering levels for prototype training.
 
-        Each element contains:
-            assignments: [N]
-            prototypes: [K, D]
-            concentrations: [K]
+        Args:
+            clusterings: One tuple of assignments [N], prototypes [K, D] and
+                concentrations [K] per resolution. Each level uses the same
+                dataset order and projection dimension. K may vary by level.
         """
         if not clusterings:
             raise ValueError("At least one clustering is required")
@@ -524,7 +543,6 @@ class PCL(Module):
         # The first resolution preserves the existing interface.
         self.set_clustering(*first)
 
-        # Additional resolutions.
         self.additional_clusterings = extra_states
 
     def _load_from_state_dict(
@@ -544,7 +562,6 @@ class PCL(Module):
             "cluster_concentrations",
         )
 
-        # Resize primary clustering buffers to the checkpoint shapes.
         for name in names:
             key = prefix + name
             if key in state_dict:
@@ -562,7 +579,6 @@ class PCL(Module):
                         ),
                     )
 
-        # Reconstruct additional clustering modules.
         base = prefix + "additional_clusterings."
         level_ids = set()
 
@@ -620,8 +636,29 @@ class PCL(Module):
             error_msgs,
         )
 
-    def forward(self, view1, view2=None, indices=None, stage=None):
-        """Support direct tensor calls and stable-pretraining batches."""
+    def forward(
+        self,
+        view1: torch.Tensor | dict[str, torch.Tensor],
+        view2: torch.Tensor | None = None,
+        indices: torch.Tensor | None = None,
+        stage: str | None = None,
+    ) -> PCLOutput | dict[str, torch.Tensor]:
+        """Compute contrastive losses for two views or embed a single view.
+
+        Args:
+            view1: First image tensor or a batch dictionary containing
+                ``view1`` and, for training, ``view2`` and any required ``indices``.
+            view2: Second image tensor for direct two-view calls. Omit it
+                to extract embeddings from the momentum encoder.
+            indices: Dataset indices for direct two-view calls. Required once
+                cluster assignments are available.
+            stage: For dictionary inputs, ``"fit"`` selects two-view training
+                and other stages select embedding extraction.
+
+        Returns:
+            A dictionary for batch inputs or a ``PCLOutput`` for tensor inputs.
+            Both contain the embedding and loss. Single-view loss is zero.
+        """
         if isinstance(view1, dict):
             return pcl(self, view1, stage)
 
@@ -635,6 +672,15 @@ class PCLClusteringCallback(Callback):
     Under DDP, rank 0 uses the full clustering dataloader and broadcasts each
     resolution's results to the other ranks. The loader must be unsharded and
     visit every dataset index once, even when training uses a distributed sampler.
+
+    Args:
+        dataloader: Full dataset loader providing ``image`` and ``indices``.
+        num_clusters: Number of clusters or a sequence of counts for
+            multi-resolution clustering. Each count must be at least two.
+        warmup_epochs: Number of epochs before the first clustering refresh.
+        refresh_every: Interval in epochs between successive refreshes.
+        num_iterations: Maximum number of k-means iterations per resolution.
+        seed: Base seed for k-means, offset by epoch and resolution index.
     """
 
     def __init__(
@@ -645,7 +691,7 @@ class PCLClusteringCallback(Callback):
         refresh_every: int = 1,
         num_iterations: int = 20,
         seed: int = 0,
-    ):
+    ) -> None:
         super().__init__()
 
         if warmup_epochs < 0:
@@ -655,7 +701,6 @@ class PCLClusteringCallback(Callback):
         if num_iterations < 1:
             raise ValueError("num_iterations must be positive")
 
-        # Support both a single K and multiple clustering resolutions.
         if isinstance(num_clusters, int):
             cluster_counts = (num_clusters,)
         else:
@@ -674,7 +719,13 @@ class PCLClusteringCallback(Callback):
         self.num_iterations = num_iterations
         self.seed = seed
 
-    def on_train_epoch_start(self, trainer, pl_module):
+    def on_train_epoch_start(self, trainer: Trainer, pl_module: PCL) -> None:
+        """Refresh cluster assignments when the current epoch is due.
+
+        Args:
+            trainer: Lightning trainer providing the epoch and distributed strategy.
+            pl_module: PCL model that receives the new clustering levels.
+        """
         epoch = trainer.current_epoch
 
         if epoch < self.warmup_epochs:

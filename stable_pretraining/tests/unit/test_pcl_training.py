@@ -1,4 +1,4 @@
-"""Small CPU training integration test for PCL."""
+"""Test PCL clustering, checkpoint resume, and two-process DDP training on CPU."""
 
 import subprocess
 import sys
@@ -152,16 +152,13 @@ def test_extract_clustering_features_preserves_indices():
         torch.ones(16),
     )
 
-    # Extractor must restore training state.
     assert model.training
 
-    # Extractor must not modify the negative queue.
     torch.testing.assert_close(
         model.queue.get(),
         queue_before,
     )
 
-    # Verify index ordering against individual teacher outputs.
     model.eval()
     dataset = TinyDataset()
 
@@ -207,12 +204,10 @@ def test_pcl_clustering_callback_respects_warmup():
         world_size=1,
     )
 
-    # Epoch 0: warm-up, no clustering.
     callback.on_train_epoch_start(trainer, model)
 
     assert model.cluster_assignments.numel() == 0
 
-    # Epoch 1: clustering begins.
     trainer.current_epoch = 1
     callback.on_train_epoch_start(trainer, model)
 
@@ -309,12 +304,10 @@ def test_pcl_warmup_to_prototype_training(tmp_path, precision):
     # Two epochs, eight batches per epoch.
     assert trainer.global_step == 16
 
-    # Clustering must have started after warm-up.
     assert model.cluster_assignments.shape == (16,)
     assert model.cluster_prototypes.shape == (8, 8)
     assert model.cluster_concentrations.shape == (8,)
 
-    # Prototype temperatures must remain positive.
     assert torch.isfinite(model.cluster_concentrations).all()
     assert (model.cluster_concentrations > 0).all()
 
@@ -324,13 +317,11 @@ def test_pcl_warmup_to_prototype_training(tmp_path, precision):
     assert len(warmup_records) == 8
     assert len(prototype_records) == 8
 
-    # Warm-up: instance-only training.
     for record in warmup_records:
         assert record["prototype_loss"] is None
         assert torch.isfinite(torch.tensor(record["instance_loss"]))
         assert record["total_loss"] == pytest.approx(record["instance_loss"])
 
-    # After clustering: both objectives must contribute.
     for record in prototype_records:
         assert record["prototype_loss"] is not None
         assert torch.isfinite(torch.tensor(record["prototype_loss"]))
@@ -381,11 +372,9 @@ def test_pcl_multiresolution_clustering_callback():
         world_size=1,
     )
 
-    # Warm-up: no clustering should exist.
     callback.on_train_epoch_start(trainer, model)
     assert model.cluster_assignments.numel() == 0
 
-    # First clustering refresh.
     trainer.current_epoch = 1
     callback.on_train_epoch_start(trainer, model)
 

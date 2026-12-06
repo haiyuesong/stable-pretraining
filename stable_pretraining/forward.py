@@ -81,11 +81,13 @@ def pcl(self, batch: dict[str, Any], stage: str | None) -> dict[str, torch.Tenso
             a ProtoNCE loss, and PCL clustering state.
         batch: A dictionary with ``view1``, ``view2`` for training, and dataset
             ``indices`` once clustering is active. Evaluation uses ``view1``.
-        stage: The module stage. ``"fit"`` uses both views when provided.
+        stage: Training (``"fit"``) requires both view keys. Other stages
+            extract the momentum encoder's embedding from ``view1``.
 
     Returns:
-        The loss and embedding. Two-view calls also return instance loss,
-        queries, keys, and prototype loss when clustering is active.
+        Training returns the total loss, student embedding, queries, keys,
+        instance loss and, after clustering, prototype loss. Evaluation
+        returns the teacher embedding and a scalar zero loss.
 
     Note:
         Under DDP, the instance queue contains keys from all ranks. Each rank
@@ -96,25 +98,22 @@ def pcl(self, batch: dict[str, Any], stage: str | None) -> dict[str, torch.Tenso
     view2 = batch["view2"] if stage == "fit" else None
     indices = batch.get("indices")
 
-    # Representation extraction without training.
     if view2 is None:
         with torch.no_grad():
             embedding = self.backbone.forward_teacher(view1)
 
         return {"loss": embedding.new_zeros(()), "embedding": embedding.detach()}
 
-    # Student query.
     embedding_student = self.backbone.forward_student(view1)
     q = self.projector.forward_student(embedding_student)
     q = F.normalize(q, dim=-1)
 
-    # Momentum teacher key.
     with torch.no_grad():
         embedding_teacher = self.backbone.forward_teacher(view2)
         k = self.projector.forward_teacher(embedding_teacher)
         k = F.normalize(k, dim=-1)
 
-    # Retrieve existing negatives BEFORE enqueuing current keys.
+    # Snapshot the queue so this batch's keys cannot act as their own negatives.
     with torch.no_grad():
         negatives = (
             self.queue.get()
@@ -147,7 +146,6 @@ def pcl(self, batch: dict[str, Any], stage: str | None) -> dict[str, torch.Tenso
     prototype_loss = None
     total_loss = instance_loss
 
-    # Enable prototype learning when clustering results exist.
     if self.cluster_assignments.numel() > 0:
         if indices is None:
             raise ValueError("Dataset indices are required after clustering")
@@ -165,7 +163,6 @@ def pcl(self, batch: dict[str, Any], stage: str | None) -> dict[str, torch.Tenso
         ).item():
             raise ValueError("Dataset index out of range")
 
-        # First clustering resolution plus any additional levels.
         clusterings = [
             (
                 self.cluster_assignments,
@@ -205,11 +202,9 @@ def pcl(self, batch: dict[str, Any], stage: str | None) -> dict[str, torch.Tenso
 
             losses.append(level_loss)
 
-        # Average ProtoNCE across clustering resolutions.
         prototype_loss = torch.stack(losses).mean()
         total_loss = instance_loss + prototype_loss
 
-    # Current keys become negatives for future batches.
     if self.training:
         with torch.no_grad():
             self.queue.append(_gather_pcl_keys(k.detach().to(torch.float32)))

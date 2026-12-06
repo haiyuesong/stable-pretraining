@@ -1,4 +1,9 @@
-"""Small CIFAR-10 smoke experiment for PCL."""
+"""PCL on CIFAR-10
+===============
+
+Train a ResNet-18 on 128 images for two epochs to check the transition
+from instance learning to prototype supervision at two clustering resolutions.
+"""  # noqa: D205, D415 - Sphinx-Gallery requires an underlined title.
 
 import os
 
@@ -10,9 +15,14 @@ from torchvision import datasets, transforms
 
 
 class IndexedCIFAR10(Dataset):
-    """Provide augmented views and stable indices for PCL."""
+    """Provide paired views and stable indices for a small CIFAR-10 subset.
 
-    def __init__(self, root="./data", subset_size=128):
+    Args:
+        root: Directory where torchvision stores CIFAR-10.
+        subset_size: Number of training images to sample with a fixed seed.
+    """
+
+    def __init__(self, root: str = "./data", subset_size: int = 128) -> None:
         self.dataset = datasets.CIFAR10(
             root=root,
             train=True,
@@ -53,10 +63,10 @@ class IndexedCIFAR10(Dataset):
             ]
         )
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.indices)
 
-    def __getitem__(self, index):
+    def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         image, _ = self.dataset[self.indices[index]]
 
         return {
@@ -67,7 +77,8 @@ class IndexedCIFAR10(Dataset):
         }
 
 
-def main():
+def main() -> None:
+    """Run one epoch of instance training and one with prototype supervision."""
     pl.seed_everything(42)
 
     dataset = IndexedCIFAR10(subset_size=128)

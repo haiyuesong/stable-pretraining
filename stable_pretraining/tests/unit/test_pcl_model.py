@@ -1,4 +1,4 @@
-"""Tests for the PCL warm-up model."""
+"""Test PCL inference, contrastive losses, EMA updates, and saved model state."""
 
 import pytest
 import torch
@@ -37,7 +37,7 @@ def test_pcl_warmup_forward_and_backward():
     model = make_model()
     model.train()
 
-    # Populate the negative queue before testing gradients.
+    # Without prior negatives the first instance loss has zero gradient.
     initial_keys = torch.nn.functional.normalize(torch.randn(8, 8), dim=-1)
     model.queue.append(initial_keys)
 
@@ -106,11 +106,9 @@ def test_pcl_combines_instance_and_prototype_losses():
     model = make_model()
     model.train()
 
-    # Populate the negative queue.
     initial_keys = torch.nn.functional.normalize(torch.randn(8, 8), dim=-1)
     model.queue.append(initial_keys)
 
-    # Five dataset samples, assigned to five clusters.
     assignments = torch.tensor([0, 1, 2, 3, 4])
 
     prototypes = torch.nn.functional.normalize(torch.randn(5, 8), dim=-1)
@@ -123,7 +121,6 @@ def test_pcl_combines_instance_and_prototype_losses():
         concentrations,
     )
 
-    # Batch samples 0 and 2.
     indices = torch.tensor([0, 2])
 
     output = model(
@@ -167,7 +164,6 @@ def test_pcl_optimizer_and_ema_update():
         lr=0.1,
     )
 
-    # Save parameters before training.
     student_before = [p.detach().clone() for p in model.backbone.student.parameters()]
     teacher_before = [p.detach().clone() for p in model.backbone.teacher.parameters()]
 
@@ -179,7 +175,6 @@ def test_pcl_optimizer_and_ema_update():
     output.loss.backward()
     optimizer.step()
 
-    # Student should change after gradient descent.
     student_after = list(model.backbone.student.parameters())
 
     assert any(
@@ -201,7 +196,6 @@ def test_pcl_optimizer_and_ema_update():
     model.backbone.update_teacher()
     model.projector.update_teacher()
 
-    # Teacher should now change through EMA.
     assert any(
         not torch.equal(before, after)
         for before, after in zip(
@@ -430,7 +424,6 @@ def test_pcl_queue_excludes_current_batch_keys():
     model = make_model()
     model.train()
 
-    # Queue starts empty.
     assert model.queue.get().shape[0] == 0
 
     view1 = torch.randn(4, 3, 8, 8)
@@ -444,14 +437,12 @@ def test_pcl_queue_excludes_current_batch_keys():
         torch.zeros_like(first.instance_loss),
     )
 
-    # Current keys are added only after computing the loss.
     assert model.queue.get().shape[0] == 4
     torch.testing.assert_close(
         model.queue.get(),
         first.keys,
     )
 
-    # Second batch can use the stored keys as negatives.
     second = model(
         torch.randn(4, 3, 8, 8),
         torch.randn(4, 3, 8, 8),

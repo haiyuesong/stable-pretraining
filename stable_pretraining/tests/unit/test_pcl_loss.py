@@ -101,11 +101,9 @@ def test_protonce_matches_manual_calculation():
 
 @pytest.mark.unit
 def test_select_prototypes_excludes_batch_positives():
-    # Five identifiable prototype vectors.
     prototypes = torch.eye(5)
     concentrations = torch.tensor([0.1, 0.2, 0.3, 0.4, 0.5])
 
-    # Three samples belong to clusters 2, 0, and 3.
     assignments = torch.tensor([2, 0, 3])
 
     pos, neg, pos_temp, neg_temp = select_prototypes(
@@ -170,7 +168,7 @@ def test_protonce_uses_all_batch_positive_prototypes():
 
     torch.testing.assert_close(actual, expected)
 
-    # The old implementation omits other samples' positives.
+    # Omitting the other samples' positives would change the denominator.
     old_logits = torch.cat(
         [
             (queries * positives).sum(dim=1, keepdim=True),

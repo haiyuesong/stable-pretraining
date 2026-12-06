@@ -10,7 +10,19 @@ from torchvision import datasets, transforms
 
 
 @torch.inference_mode()
-def extract_features(encoder, loader, device):
+def extract_features(
+    encoder: torch.nn.Module, loader: DataLoader, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Extract normalized backbone embeddings for weighted k-NN.
+
+    Args:
+        encoder: Frozen backbone on the evaluation device.
+        loader: Batches of images and their class labels.
+        device: Device for the encoder inputs.
+
+    Returns:
+        CPU tensors containing embeddings [N, D] and labels [N] in loader order.
+    """
     features = []
     labels = []
 
@@ -29,14 +41,28 @@ def extract_features(encoder, loader, device):
 
 @torch.inference_mode()
 def knn_accuracy(
-    train_features,
-    train_labels,
-    test_features,
-    test_labels,
-    device,
-    k=20,
-    temperature=0.07,
-):
+    train_features: torch.Tensor,
+    train_labels: torch.Tensor,
+    test_features: torch.Tensor,
+    test_labels: torch.Tensor,
+    device: torch.device,
+    k: int = 20,
+    temperature: float = 0.07,
+) -> float:
+    """Evaluate weighted k-NN classification on CIFAR-10.
+
+    Args:
+        train_features: Normalized training embeddings used as the neighbor bank.
+        train_labels: Class labels for the training embeddings.
+        test_features: Normalized test embeddings.
+        test_labels: Ground-truth test labels.
+        device: Device for similarity computation and voting.
+        k: Number of neighbors per test image.
+        temperature: Divisor for cosine similarities before exponentiation.
+
+    Returns:
+        Fraction of test images whose highest weighted vote matches the label.
+    """
     train_features = train_features.to(device)
     train_labels = train_labels.to(device)
 
@@ -62,7 +88,8 @@ def knn_accuracy(
     return correct / len(test_labels)
 
 
-def main():
+def main() -> None:
+    """Evaluate a trained checkpoint or a randomly initialized backbone."""
     parser = argparse.ArgumentParser()
     parser.add_argument("--data-root", default="./data")
     parser.add_argument(
@@ -132,7 +159,7 @@ def main():
     )
 
     if not args.random_baseline:
-        # Trusted checkpoint produced by our own training run.
+        # Full Lightning checkpoints can include non-tensor training state.
         checkpoint = torch.load(
             args.checkpoint,
             map_location="cpu",

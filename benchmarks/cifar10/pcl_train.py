@@ -13,9 +13,17 @@ from torchvision import datasets, transforms
 
 
 class IndexedCIFAR10(Dataset):
-    """Provide augmented views and stable dataset indices."""
+    """Pair two augmented views with a deterministic image for clustering.
 
-    def __init__(self, root="./data", subset_size=128, seed=42):
+    Args:
+        root: Directory containing the downloaded CIFAR-10 dataset.
+        subset_size: Number of training images to use.
+        seed: Seed for selecting and ordering the subset.
+    """
+
+    def __init__(
+        self, root: str = "./data", subset_size: int = 128, seed: int = 42
+    ) -> None:
         self.dataset = datasets.CIFAR10(
             root=root,
             train=True,
@@ -57,10 +65,10 @@ class IndexedCIFAR10(Dataset):
             ]
         )
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.indices)
 
-    def __getitem__(self, index):
+    def __getitem__(self, index: int) -> dict[str, torch.Tensor]:
         image, _ = self.dataset[self.indices[index]]
 
         return {
@@ -74,7 +82,23 @@ class IndexedCIFAR10(Dataset):
 class PCLLossLogger(Callback):
     """Record total, instance, and prototype losses."""
 
-    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+    def on_train_batch_end(
+        self,
+        trainer: pl.Trainer,
+        pl_module: pl.LightningModule,
+        outputs: dict[str, torch.Tensor] | torch.Tensor | None,
+        batch: dict[str, torch.Tensor],
+        batch_idx: int,
+    ) -> None:
+        """Accumulate each available loss for the epoch summary.
+
+        Args:
+            trainer: Active Lightning trainer.
+            pl_module: Model that logs the loss metrics.
+            outputs: Training step results, including prototype loss after warm-up.
+            batch: Current training batch.
+            batch_idx: Index of the batch within this epoch.
+        """
         if not isinstance(outputs, dict):
             return
 
@@ -91,7 +115,15 @@ class PCLLossLogger(Callback):
                     logger=True,
                 )
 
-    def on_train_epoch_end(self, trainer, pl_module):
+    def on_train_epoch_end(
+        self, trainer: pl.Trainer, pl_module: pl.LightningModule
+    ) -> None:
+        """Print the epoch's aggregated losses.
+
+        Args:
+            trainer: Lightning trainer holding the epoch metrics.
+            pl_module: Model being trained.
+        """
         metrics = trainer.callback_metrics
         parts = [f"epoch={trainer.current_epoch}"]
 
@@ -103,7 +135,12 @@ class PCLLossLogger(Callback):
         print("[PCL Loss] " + ", ".join(parts), flush=True)
 
 
-def parse_args():
+def parse_args() -> argparse.Namespace:
+    """Parse the training and checkpoint options.
+
+    Returns:
+        Benchmark settings with the clustering worker count resolved.
+    """
     parser = argparse.ArgumentParser(
         description="Train PCL or an instance-only ablation on CIFAR-10."
     )
@@ -159,7 +196,8 @@ def parse_args():
     return args
 
 
-def main():
+def main() -> None:
+    """Train or resume PCL or its instance-only ablation on CIFAR-10."""
     args = parse_args()
     pl.seed_everything(args.seed)
 

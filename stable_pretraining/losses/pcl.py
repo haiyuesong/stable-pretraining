@@ -20,7 +20,22 @@ class ProtoNCELoss(nn.Module):
         positive_concentrations: torch.Tensor,
         negative_concentrations: torch.Tensor,
     ) -> torch.Tensor:
-        """Compute ProtoNCE with B + R candidate prototype entries."""
+        """Compare each query with all batch positives and sampled negatives.
+
+        Args:
+            queries: Student projections of shape [B, D].
+            positive_prototypes: Assigned centroids of shape [B, D], in query
+                order. Queries assigned to the same centroid keep separate entries.
+            negative_prototypes: Centroids of shape [R, D] shared by the local batch.
+            positive_concentrations: Positive temperatures of shape [B] for the
+                assigned centroids.
+            negative_concentrations: Positive temperatures of shape [R] for the
+                sampled centroids.
+
+        Returns:
+            Mean cross-entropy over the B queries. Query i targets entry i
+            among the B + R candidates.
+        """
         batch_size, dim = queries.shape
 
         if positive_prototypes.shape != (batch_size, dim):
@@ -116,7 +131,6 @@ def select_prototypes(
     if num_negatives > negative_candidates.numel():
         raise ValueError("Not enough negative clusters outside batch positives")
 
-    # Sample without replacement.
     order = torch.randperm(
         negative_candidates.numel(),
         device=prototypes.device,
