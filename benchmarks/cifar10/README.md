@@ -13,9 +13,14 @@ the CIFAR-10 test set. The neighbor bank uses the full training split and the
 voting temperature is 0.07. Both recipes train on all 50,000 images and step
 the cosine annealing schedule after each optimizer update.
 
+We ran each configuration once at commit `0cf3899` with seed 42 on one
+NVIDIA L40S GPU. The results below are weighted k-NN top-1 accuracies
+on all 10,000 test images.
+
 ## ResNet-50, 200 epochs
 
-The reported PCL and instance-only accuracies were 78.77% and 77.90%.
+PCL reached 79.06% versus 77.93% for the instance-only ablation, a gain of
+1.13 percentage points.
 
 ```bash
 for objective in pcl instance-only; do
@@ -41,7 +46,8 @@ done
 
 ## ResNet-18, 50 epochs
 
-The reported PCL and instance-only accuracies were 44.40% and 43.35%.
+PCL reached 44.64% versus 43.44% for the instance-only ablation, a gain of
+1.20 percentage points.
 
 ```bash
 for objective in pcl instance-only; do
